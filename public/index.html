@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Message Dump</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js"></script>
+</head>
+<body>
+  <div class="app" id="app" data-view="list">
+    <header class="topbar">
+      <a class="brand" href="/">
+        <span class="brand-mark"><span data-icon="inbox"></span></span>
+        <span class="brand-name">Message Dump</span>
+      </a>
+      <div class="status" id="status" data-state="connecting" role="status">
+        <span class="status-dot"></span>
+        <span class="status-label">Connecting</span>
+      </div>
+      <div class="topbar-spacer"></div>
+      <button class="btn btn-ghost" id="api-btn" type="button">
+        <span data-icon="terminal"></span><span class="label">Send messages</span>
+      </button>
+      <button class="btn btn-ghost icon-only" id="theme-btn" type="button" aria-label="Switch theme"></button>
+    </header>
+
+    <main class="layout">
+      <aside class="sidebar" aria-label="Messages">
+        <div class="sidebar-head">
+          <label class="search">
+            <span data-icon="search"></span>
+            <input id="search" type="search" placeholder="Search titles and messages" autocomplete="off"
+                   spellcheck="false" aria-label="Search messages">
+            <kbd>/</kbd>
+          </label>
+          <div class="sidebar-meta">
+            <span id="count">Loading…</span>
+            <button class="link-btn link-danger" id="clear-btn" type="button">Clear all</button>
+          </div>
+        </div>
+        <ul class="message-list" id="list">
+          <li class="skeleton"><span></span><span></span><span></span></li>
+          <li class="skeleton"><span></span><span></span><span></span></li>
+          <li class="skeleton"><span></span><span></span><span></span></li>
+        </ul>
+        <div class="list-empty" id="list-empty" hidden>
+          <span data-icon="search"></span>
+          <p>No messages match <strong id="list-empty-query"></strong></p>
+        </div>
+      </aside>
+
+      <section class="detail" id="detail" aria-label="Message"></section>
+
+      <section class="onboarding" aria-label="Getting started">
+        <div class="onboarding-inner">
+          <div class="hero-badge"><span data-icon="inbox"></span></div>
+          <h1>Waiting for your first message</h1>
+          <p class="lede">
+            POST anything to <code class="endpoint" data-endpoint></code> and it shows up here
+            the moment it arrives.
+          </p>
+          <div class="snippets" data-snippets></div>
+          <p class="fineprint">
+            The title is optional. Pass it as a <code>title</code> field, a <code>?title=</code>
+            query parameter or an <code>X-Title</code> header.
+          </p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog class="dialog" id="confirm-dialog">
+    <form method="dialog">
+      <div class="dialog-body">
+        <h2 class="dialog-title" id="confirm-title"></h2>
+        <p class="dialog-text" id="confirm-text"></p>
+      </div>
+      <div class="dialog-actions">
+        <button class="btn" value="cancel">Cancel</button>
+        <button class="btn btn-danger" value="confirm" id="confirm-ok">Delete</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="dialog dialog-wide" id="api-dialog" aria-labelledby="api-title">
+    <div class="dialog-head">
+      <h2 class="dialog-title" id="api-title">Send messages</h2>
+      <form method="dialog">
+        <button class="btn btn-ghost icon-only" aria-label="Close"><span data-icon="x"></span></button>
+      </form>
+    </div>
+    <div class="api-body">
+      <p class="dialog-text">
+        POST to <code class="endpoint" data-endpoint></code> with JSON, form data, a file upload or
+        a raw body. The title is optional.
+      </p>
+      <div class="snippets" data-snippets></div>
+      <h3 class="section-title">Endpoints</h3>
+      <table class="endpoints" id="endpoints"></table>
+    </div>
+  </dialog>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+</body>
+</html>

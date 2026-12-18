@@ -1,0 +1,15 @@
+{
+  "name": "message-dump",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A small local server for dumping messages over HTTP, with a live web UI for reading them.",
+  "license": "MIT",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
