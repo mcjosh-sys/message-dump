@@ -57,9 +57,27 @@ object. Large numbers keep their exact digits.
 
 - Messages appear the moment they arrive. Each title gets its own colour, and messages are grouped by day.
 - JSON is pretty-printed with syntax highlighting. You can switch to the raw text.
-- Search, copy, open raw, download and delete. Line wrapping can be turned on or off.
+- Fold any JSON object or array from the gutter. A folded block shows a summary such as
+  `{ … 3 keys }`, and Fold all / Unfold all handle everything at once.
+- Find in message highlights every match, with a match count, next/previous and a
+  match-case toggle. Matches inside folded blocks unfold when you step to them. While the
+  list is filtered, the same words are highlighted in the open message.
+- Search the list, copy, open raw, download and delete. Line wrapping can be turned on or off.
 - Light and dark themes, plus a layout that works on a phone.
-- Keyboard: `/` search, `j`/`k` next/previous, `c` copy, `w` wrap, `Esc` clear search or go back.
+
+### Keyboard
+
+| Key                     | Action                                      |
+| ----------------------- | ------------------------------------------- |
+| `/`                     | Search the message list                     |
+| `j` / `k`               | Next / previous message                     |
+| `f` or `Ctrl`/`Cmd`+`F` | Find in message (press again for the browser's own find) |
+| `Enter` / `Shift+Enter` | Next / previous match, inside the find box  |
+| `n` / `N`               | Next / previous match                       |
+| `z` / `Shift+Z`         | Fold all / unfold all                       |
+| `c`                     | Copy the message                            |
+| `w`                     | Toggle line wrapping                        |
+| `Esc`                   | Clear the find or search box, or go back    |
 
 ## Security
 

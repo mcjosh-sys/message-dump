@@ -50,6 +50,11 @@
   --t-null: #7c3aed;
   --t-punct: #6b7280;
 
+  --find-bg: rgba(255, 190, 0, .3);
+  --find-current-bg: #ffb020;
+  --find-current-text: #1d1400;
+  --find-line: rgba(255, 176, 32, .09);
+
   color-scheme: light;
 }
 
@@ -88,6 +93,10 @@
     --t-bool: #ff8fd0;
     --t-null: #c2abff;
     --t-punct: #7a8193;
+  --find-bg: rgba(255, 197, 61, .24);
+  --find-current-bg: #ffc53d;
+  --find-current-text: #1d1400;
+  --find-line: rgba(255, 197, 61, .07);
     color-scheme: dark;
   }
 }
@@ -126,6 +135,10 @@
   --t-bool: #ff8fd0;
   --t-null: #c2abff;
   --t-punct: #7a8193;
+  --find-bg: rgba(255, 197, 61, .24);
+  --find-current-bg: #ffc53d;
+  --find-current-text: #1d1400;
+  --find-line: rgba(255, 197, 61, .07);
   color-scheme: dark;
 }
 
@@ -617,23 +630,26 @@ kbd {
   font-size: 13px;
   line-height: var(--lh);
   tab-size: 4;
-  counter-reset: line;
+  --fold-w: 0px;
 }
 .code.wrap { width: auto; }
 .code.json { color: var(--t-punct); }
+.code.foldable { --fold-w: 18px; }
 
 .code .line {
   position: relative;
   display: block;
   min-height: calc(var(--lh) * 1em);
-  padding: 0 22px 0 calc(var(--gutter-w, 2ch) + 38px);
+  padding: 0 22px 0 calc(var(--gutter-w, 2ch) + var(--fold-w) + 36px);
   white-space: pre;
 }
 .code.wrap .line { white-space: pre-wrap; overflow-wrap: anywhere; }
 .code .line:hover { background: var(--code-line); }
+.code .line.is-hidden { display: none; }
+.code .line.is-current-match { background: var(--find-line); }
+.code .line.has-match { background: var(--find-bg); } /* only used without the CSS Highlight API */
 .code .line::before {
-  content: counter(line);
-  counter-increment: line;
+  content: attr(data-n);
   position: absolute;
   left: 0;
   width: calc(var(--gutter-w, 2ch) + 20px);
@@ -650,6 +666,125 @@ kbd {
 .t-num { color: var(--t-num); }
 .t-bool { color: var(--t-bool); }
 .t-null { color: var(--t-null); font-style: italic; }
+
+::highlight(find-match) { background-color: var(--find-bg); }
+::highlight(find-current) { background-color: var(--find-current-bg); color: var(--find-current-text); }
+
+/* Folding */
+
+.fold-toggle {
+  position: absolute;
+  top: 0;
+  left: calc(var(--gutter-w, 2ch) + 24px);
+  display: grid;
+  place-items: center;
+  width: var(--fold-w);
+  height: calc(var(--lh) * 1em);
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-3);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity .15s, color .15s;
+}
+.fold-toggle svg { width: 13px; height: 13px; transition: transform .15s var(--ease); }
+.code:hover .fold-toggle,
+.line.folded .fold-toggle { opacity: 1; }
+.fold-toggle:hover { color: var(--text); background: var(--surface-3); }
+.line.folded .fold-toggle { color: var(--accent-text); }
+.line.folded .fold-toggle svg { transform: rotate(-90deg); }
+
+@media (hover: none) {
+  .fold-toggle { opacity: .7; }
+}
+
+.fold-tail { user-select: none; }
+.line:not(.folded) .fold-tail { display: none; }
+.fold-pill {
+  margin: 0 4px;
+  padding: 0 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text-3);
+  font: inherit;
+  font-size: .88em;
+  line-height: 1.45;
+  vertical-align: 1px;
+  cursor: pointer;
+  transition: color .15s, border-color .15s;
+}
+.fold-pill:hover { border-color: var(--accent); color: var(--accent-text); }
+
+/* Viewer toolbar: find + fold controls */
+
+.viewer-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+
+.find {
+  display: flex;
+  flex: 1 1 300px;
+  align-items: center;
+  gap: 4px;
+  max-width: 480px;
+  height: 36px;
+  padding: 0 4px 0 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text-3);
+  cursor: text;
+  transition: border-color .15s, box-shadow .15s;
+}
+.find:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+.find > .i { margin-right: 4px; }
+
+.find-input {
+  flex: 1;
+  width: 0; /* let flex size it; an input's default width would force the toolbar to wrap */
+  min-width: 40px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+}
+.find-input::placeholder { color: var(--text-3); }
+
+.find-count {
+  padding: 0 4px;
+  color: var(--text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.find-count.is-empty { color: var(--danger); }
+
+.find-btn {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background-color .15s, color .15s;
+}
+.find-btn:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+.find-btn:disabled { opacity: .35; cursor: default; }
+.find-btn.is-on { background: var(--accent-soft); color: var(--accent-text); }
+.find-btn .i { width: 15px; height: 15px; }
+.find-sep { flex: none; width: 1px; height: 18px; margin: 0 2px; background: var(--border); }
+
+.fold-actions { display: flex; gap: 2px; margin-left: auto; }
+.fold-actions .btn { height: 32px; font-size: 12.5px; }
 
 .placeholder {
   display: grid;
@@ -898,7 +1033,9 @@ kbd {
   .btn .label { display: none; }
   #api-btn { width: 34px; padding: 0; }
   .mv-actions .btn { height: 32px; }
-  .mv-actions .btn:not(.icon-only) { width: 32px; padding: 0; }
+  .mv-actions .btn:not(.icon-only),
+  .fold-actions .btn { width: 32px; padding: 0; }
+  .find { flex-basis: 0; max-width: none; }
   .snippet-hint { display: none; }
 }
 

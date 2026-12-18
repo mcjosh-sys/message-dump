@@ -7,6 +7,8 @@
   /** Above these sizes the viewer skips highlighting and line numbers to stay responsive. */
   const MAX_RICH_CHARS = 400_000;
   const MAX_RICH_LINES = 20_000;
+  /** Find-in-message stops highlighting after this many matches. */
+  const MAX_MATCHES = 5_000;
 
   const readPref = (key) => {
     try { return localStorage.getItem(key); } catch { return null; }
@@ -47,13 +49,20 @@
     x: '<path d="M18 6 6 18M6 6l12 12"/>',
     alert: '<circle cx="12" cy="12" r="9.5"/><path d="M12 8v4M12 16h.01"/>',
     info: '<circle cx="12" cy="12" r="9.5"/><path d="M12 16v-4M12 8h.01"/>',
+    chevronDown: '<path d="m6 9 6 6 6-6"/>',
+    chevronUp: '<path d="m18 15-6-6-6 6"/>',
+    foldAll: '<path d="m7 20 5-5 5 5"/><path d="m7 4 5 5 5-5"/>',
+    unfoldAll: '<path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>',
   };
+
+  const svgMarkup = (name) =>
+    `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
 
   function icon(name, extraClass) {
     const span = document.createElement('span');
     span.className = extraClass ? `i ${extraClass}` : 'i';
     span.setAttribute('aria-hidden', 'true');
-    span.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`;
+    span.innerHTML = svgMarkup(name);
     return span;
   }
 
@@ -226,6 +235,8 @@
     detail: null,
     format: 'pretty',
     wrap: readPref(WRAP_KEY) !== 'false',
+    // `auto` means the term was copied from the list search and should follow it.
+    find: { term: '', caseSensitive: false, auto: false },
     unseen: new Set(),
     fresh: new Set(),
     arrivedWhileHidden: 0,
@@ -239,6 +250,27 @@
   let el;
   let listRequest = 0;
   let detailRequest = 0;
+
+  /** The rendered message body: its lines, fold ranges and find matches. */
+  const viewer = {
+    card: null,
+    pre: null,
+    rich: false,
+    lines: [], // text searched, one entry per line element
+    lineEls: [],
+    folds: new Map(), // opening line -> { close, bracket, depth, count }
+    folded: new Set(),
+    hidden: new Uint8Array(0),
+    matches: [], // { line, start, end }
+    current: -1,
+    capped: false,
+    findInput: null,
+    findCount: null,
+    findPrev: null,
+    findNext: null,
+  };
+
+  const supportsHighlights = typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight === 'function';
 
   // -------------------------------------------------------------------------
   // API
@@ -427,6 +459,7 @@
     if (state.selectedId !== id) state.format = 'pretty';
     state.selectedId = id;
     state.unseen.delete(id);
+    syncFindWithQuery();
 
     if (!fromHistory) {
       if (push && isMobile() && !history.state?.detail) history.pushState({ detail: true }, '', `#/${id}`);
@@ -491,6 +524,7 @@
 
   function renderPlaceholder(options = {}) {
     if (state.selectedId !== null && !options.title) return;
+    resetViewer();
     const touchOnly = window.matchMedia('(hover: none)').matches;
     const hint = options.hint
       ? options.hint
@@ -526,6 +560,10 @@
   function renderDetail() {
     const m = state.detail;
     const pretty = prettyText(m);
+    const oldFind = viewer.findInput;
+    const findSelection = oldFind && document.activeElement === oldFind
+      ? [oldFind.selectionStart, oldFind.selectionEnd]
+      : null;
     const canToggleFormat = pretty !== null && pretty !== m.message;
 
     const formatToggle = canToggleFormat && h('div', { class: 'segmented', role: 'group', 'aria-label': 'View' },
@@ -608,34 +646,453 @@
           }, icon('trash')),
         ),
       ),
-      h('div', { class: 'mv-body' }, renderCode(displayedText(), m.json)),
+      renderBody(displayedText(), m.json),
     );
 
     el.detail.replaceChildren(view);
+    if (findSelection) {
+      viewer.findInput.focus();
+      viewer.findInput.setSelectionRange(...findSelection);
+    }
+    runSearch({ reveal: Boolean(state.find.term) });
   }
 
+  function renderBody(text, isJson) {
+    const card = renderCode(text, isJson);
+    const hasFolds = viewer.folds.size > 0;
+    return h('div', { class: 'mv-body' },
+      h('div', { class: 'viewer-bar' },
+        renderFindBar(),
+        hasFolds && h('div', { class: 'fold-actions' },
+          h('button', {
+            class: 'btn btn-ghost',
+            type: 'button',
+            title: 'Fold all nested blocks (z)',
+            onclick: foldAll,
+          }, icon('foldAll'), h('span', { class: 'label' }, 'Fold all')),
+          h('button', {
+            class: 'btn btn-ghost',
+            type: 'button',
+            title: 'Unfold everything (Shift+Z)',
+            onclick: unfoldAll,
+          }, icon('unfoldAll'), h('span', { class: 'label' }, 'Unfold all')),
+        ),
+      ),
+      !viewer.rich && h('div', { class: 'notice' }, icon('info'),
+        'Large message: showing plain text without highlighting, line numbers or folding.'),
+      card,
+    );
+  }
+
+  /** Builds the code block and resets `viewer` to describe it. Returns the scrollable card. */
   function renderCode(text, isJson) {
+    const lines = text.split('\n').map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line));
+    const rich = text.length <= MAX_RICH_CHARS && lines.length <= MAX_RICH_LINES;
     const pre = h('pre', { class: cx('code', state.wrap && 'wrap', isJson && 'json') });
     const code = h('code');
-    let lineCount = 1;
-    for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) lineCount++;
+    pre.append(code);
 
-    const rich = text.length <= MAX_RICH_CHARS && lineCount <= MAX_RICH_LINES;
+    let folds = new Map();
     if (rich) {
-      const html = isJson ? highlightJson(text) : escapeHtml(text);
-      pre.style.setProperty('--gutter-w', `${String(lineCount).length}ch`);
-      code.innerHTML = html.split('\n').map((line) => `<span class="line">${line}</span>`).join('');
+      folds = isJson ? computeFolds(lines) : folds;
+      if (folds.size) pre.classList.add('foldable');
+      pre.style.setProperty('--gutter-w', `${String(lines.length).length}ch`);
+      const joined = lines.join('\n');
+      const lineHtml = (isJson ? highlightJson(joined) : escapeHtml(joined)).split('\n');
+      const chevron = svgMarkup('chevronDown');
+      code.innerHTML = lineHtml.map((html, i) => {
+        const fold = folds.get(i);
+        if (!fold) return `<span class="line" data-n="${i + 1}">${html}</span>`;
+        return `<span class="line" data-n="${i + 1}">`
+          + `<button class="fold-toggle" type="button" data-fold="${i}" tabindex="-1" aria-expanded="true" `
+          + `aria-label="Fold lines ${i + 1} to ${fold.close + 1}">${chevron}</button>${html}`
+          + `<span class="fold-tail"><button class="fold-pill" type="button" data-fold="${i}" tabindex="-1">`
+          + `${foldSummary(fold)}</button><span class="fold-close">${escapeHtml(lines[fold.close].trim())}</span>`
+          + '</span></span>';
+      }).join('');
     } else {
       pre.classList.add('plain');
       code.textContent = text;
     }
-    pre.append(code);
 
-    return [
-      !rich && h('div', { class: 'notice' }, icon('info'),
-        'Large message: showing plain text without highlighting or line numbers.'),
-      h('div', { class: 'code-card' }, pre),
-    ];
+    const card = h('div', { class: 'code-card' }, pre);
+    card.addEventListener('click', (event) => {
+      const toggle = event.target.closest('[data-fold]');
+      if (toggle) toggleFold(Number(toggle.dataset.fold));
+    });
+
+    Object.assign(viewer, {
+      card,
+      pre,
+      rich,
+      lines: rich ? lines : [text],
+      lineEls: rich ? [...code.children] : [code],
+      folds,
+      folded: new Set(),
+      hidden: new Uint8Array(rich ? lines.length : 1),
+      matches: [],
+      current: -1,
+      capped: false,
+    });
+    return card;
+  }
+
+  // -------------------------------------------------------------------------
+  // Folding (JSON only)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Finds every `{…}` / `[…]` block that spans more than one line. Works on any
+   * valid JSON layout, so both the Pretty and Raw views can fold.
+   */
+  function computeFolds(lines) {
+    const folds = new Map();
+    const stack = [];
+    for (let li = 0; li < lines.length; li++) {
+      const line = lines[li];
+      let inString = false; // JSON strings never span lines
+      for (let i = 0; i < line.length; i++) {
+        const c = line[i];
+        if (inString) {
+          if (c === '\\') i++;
+          else if (c === '"') inString = false;
+          continue;
+        }
+        if (c === ' ' || c === '\t') continue;
+        const top = stack[stack.length - 1];
+        if (c === '}' || c === ']') {
+          stack.pop();
+          if (top && li > top.line) {
+            // Keep the outermost block when several open on the same line. Outer
+            // blocks close later in the scan, even when on the same line.
+            const existing = folds.get(top.line);
+            if (!existing || li >= existing.close) {
+              const count = top.sawValue ? top.commas + 1 : 0;
+              folds.set(top.line, { close: li, bracket: top.bracket, depth: top.depth, count });
+            }
+          }
+          continue;
+        }
+        if (top) {
+          if (c === ',') top.commas++;
+          else top.sawValue = true;
+        }
+        if (c === '"') inString = true;
+        else if (c === '{' || c === '[') {
+          stack.push({ line: li, bracket: c, depth: stack.length, commas: 0, sawValue: false });
+        }
+      }
+    }
+    return folds;
+  }
+
+  function foldSummary(fold) {
+    if (!fold.count) return '…';
+    return `… ${plural(fold.count, fold.bracket === '{' ? 'key' : 'item')}`;
+  }
+
+  /** Shows or hides lines to match `viewer.folded`, touching only lines that change. */
+  function applyFolds() {
+    const { lineEls, folds, folded, hidden } = viewer;
+    let hideUntil = -1;
+    for (let i = 0; i < lineEls.length; i++) {
+      const isHidden = i <= hideUntil;
+      if (isHidden !== (hidden[i] === 1)) {
+        hidden[i] = isHidden ? 1 : 0;
+        lineEls[i].classList.toggle('is-hidden', isHidden);
+      }
+      const fold = folds.get(i);
+      if (!fold) continue;
+      const isFolded = folded.has(i);
+      if (lineEls[i].classList.contains('folded') !== isFolded) {
+        lineEls[i].classList.toggle('folded', isFolded);
+        lineEls[i].firstElementChild.setAttribute('aria-expanded', String(!isFolded));
+      }
+      if (isFolded && !isHidden) hideUntil = Math.max(hideUntil, fold.close);
+    }
+  }
+
+  function toggleFold(line) {
+    if (!viewer.folds.has(line)) return;
+    if (viewer.folded.has(line)) viewer.folded.delete(line);
+    else viewer.folded.add(line);
+    applyFolds();
+  }
+
+  /** Folds every nested block, leaving the top level open so its keys stay readable. */
+  function foldAll() {
+    if (!viewer.folds.size) return;
+    const nested = [...viewer.folds].filter(([, fold]) => fold.depth > 0).map(([line]) => line);
+    viewer.folded = new Set(nested.length ? nested : viewer.folds.keys());
+    applyFolds();
+  }
+
+  function unfoldAll() {
+    if (!viewer.folded.size) return;
+    viewer.folded.clear();
+    applyFolds();
+  }
+
+  /** Unfolds any block hiding `line`. */
+  function unfoldAround(line) {
+    let changed = false;
+    for (const open of viewer.folded) {
+      if (open < line && line <= viewer.folds.get(open).close) {
+        viewer.folded.delete(open);
+        changed = true;
+      }
+    }
+    if (changed) applyFolds();
+  }
+
+  // -------------------------------------------------------------------------
+  // Find in message
+  // -------------------------------------------------------------------------
+
+  function renderFindBar() {
+    const input = h('input', {
+      class: 'find-input',
+      type: 'text',
+      placeholder: 'Find in message',
+      'aria-label': 'Find in message',
+      autocomplete: 'off',
+      spellcheck: 'false',
+    });
+    input.value = state.find.term;
+
+    let timer = null;
+    const commit = () => {
+      clearTimeout(timer);
+      timer = null;
+      if (state.find.term === input.value) return false;
+      state.find.term = input.value;
+      state.find.auto = false;
+      runSearch({ reveal: true });
+      return true;
+    };
+    input.addEventListener('input', () => {
+      clearTimeout(timer);
+      timer = setTimeout(commit, 120);
+    });
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        if (!commit()) stepMatch(event.shiftKey ? -1 : 1);
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        if (input.value) {
+          input.value = '';
+          commit();
+        } else {
+          input.blur();
+        }
+      } else {
+        return;
+      }
+      event.stopPropagation();
+    });
+
+    const caseBtn = h('button', {
+      class: cx('find-btn find-case', state.find.caseSensitive && 'is-on'),
+      type: 'button',
+      title: 'Match case',
+      'aria-label': 'Match case',
+      'aria-pressed': String(state.find.caseSensitive),
+      onclick: () => {
+        state.find.caseSensitive = !state.find.caseSensitive;
+        caseBtn.classList.toggle('is-on', state.find.caseSensitive);
+        caseBtn.setAttribute('aria-pressed', String(state.find.caseSensitive));
+        runSearch({ reveal: true });
+      },
+    }, 'Aa');
+
+    viewer.findInput = input;
+    viewer.findCount = h('span', { class: 'find-count', 'aria-live': 'polite' });
+    viewer.findPrev = h('button', {
+      class: 'find-btn',
+      type: 'button',
+      title: 'Previous match (Shift+Enter)',
+      'aria-label': 'Previous match',
+      onclick: () => stepMatch(-1),
+    }, icon('chevronUp'));
+    viewer.findNext = h('button', {
+      class: 'find-btn',
+      type: 'button',
+      title: 'Next match (Enter)',
+      'aria-label': 'Next match',
+      onclick: () => stepMatch(1),
+    }, icon('chevronDown'));
+
+    const bar = h('div', { class: 'find', role: 'search' },
+      icon('search'), input, viewer.findCount, caseBtn, h('span', { class: 'find-sep' }),
+      viewer.findPrev, viewer.findNext);
+    bar.addEventListener('click', (event) => {
+      if (!event.target.closest('button')) input.focus();
+    });
+    return bar;
+  }
+
+  const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  /** Searches the displayed text, highlights every match and selects the first. */
+  function runSearch({ reveal = false } = {}) {
+    clearMatchMarks();
+    viewer.matches = [];
+    viewer.current = -1;
+    viewer.capped = false;
+
+    const term = state.find.term;
+    if (term && viewer.lineEls.length) {
+      const pattern = new RegExp(escapeRegExp(term), state.find.caseSensitive ? 'gu' : 'giu');
+      scan: for (let line = 0; line < viewer.lines.length; line++) {
+        for (const match of viewer.lines[line].matchAll(pattern)) {
+          if (viewer.matches.length >= MAX_MATCHES) {
+            viewer.capped = true;
+            break scan;
+          }
+          viewer.matches.push({ line, start: match.index, end: match.index + match[0].length });
+        }
+      }
+    }
+
+    if (supportsHighlights) {
+      const highlight = new Highlight();
+      for (const match of viewer.matches) {
+        const range = rangeFor(match);
+        if (range) highlight.add(range);
+      }
+      CSS.highlights.set('find-match', highlight);
+    } else if (viewer.rich) {
+      for (const match of viewer.matches) viewer.lineEls[match.line].classList.add('has-match');
+    }
+
+    if (viewer.matches.length) setCurrentMatch(0, reveal);
+    else renderFindCount();
+  }
+
+  function stepMatch(delta) {
+    if (viewer.matches.length) setCurrentMatch(viewer.current + delta, true);
+  }
+
+  function setCurrentMatch(index, reveal) {
+    const total = viewer.matches.length;
+    viewer.current = ((index % total) + total) % total;
+    const match = viewer.matches[viewer.current];
+
+    viewer.pre.querySelector('.is-current-match')?.classList.remove('is-current-match');
+    if (viewer.rich) viewer.lineEls[match.line].classList.add('is-current-match');
+    if (reveal) unfoldAround(match.line);
+
+    const range = rangeFor(match);
+    if (supportsHighlights && range) CSS.highlights.set('find-current', new Highlight(range));
+    if (reveal) scrollIntoCard(range, viewer.lineEls[match.line]);
+    renderFindCount();
+  }
+
+  /** Scrolls the code card (both axes) so the match sits near the middle. */
+  function scrollIntoCard(range, fallback) {
+    const card = viewer.card;
+    let target = range?.getBoundingClientRect();
+    if (!target || (!target.width && !target.height)) target = fallback.getBoundingClientRect();
+    const box = card.getBoundingClientRect();
+    const margin = 40;
+    if (target.top < box.top + margin || target.bottom > box.bottom - margin) {
+      card.scrollTop += target.top - box.top - (box.height - target.height) / 2;
+    }
+    if (target.left < box.left || target.right > box.right) {
+      card.scrollLeft += target.left - box.left - (box.width - target.width) / 2;
+    }
+  }
+
+  // Text inside a folded block's summary is not part of the message.
+  const MESSAGE_TEXT = {
+    acceptNode: (node) =>
+      node.parentElement.closest('.fold-tail') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+  };
+
+  /** Maps a match's character offsets onto the text nodes of its line. */
+  function rangeFor({ line, start, end }) {
+    const walker = document.createTreeWalker(viewer.lineEls[line], NodeFilter.SHOW_TEXT, MESSAGE_TEXT);
+    const range = document.createRange();
+    let position = 0;
+    let started = false;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const next = position + node.data.length;
+      if (!started && start < next) {
+        range.setStart(node, start - position);
+        started = true;
+      }
+      if (started && end <= next) {
+        range.setEnd(node, end - position);
+        return range;
+      }
+      position = next;
+    }
+    return null;
+  }
+
+  function clearMatchMarks() {
+    if (supportsHighlights) {
+      CSS.highlights.delete('find-match');
+      CSS.highlights.delete('find-current');
+    }
+    if (viewer.pre) {
+      for (const node of viewer.pre.querySelectorAll('.has-match, .is-current-match')) {
+        node.classList.remove('has-match', 'is-current-match');
+      }
+    }
+  }
+
+  function renderFindCount() {
+    const { findCount, findPrev, findNext, matches } = viewer;
+    if (!findCount) return;
+    const total = matches.length;
+    findCount.textContent = !state.find.term
+      ? ''
+      : total
+        ? `${(viewer.current + 1).toLocaleString()} of ${total.toLocaleString()}${viewer.capped ? '+' : ''}`
+        : 'No results';
+    findCount.classList.toggle('is-empty', Boolean(state.find.term) && !total);
+    findPrev.disabled = total === 0;
+    findNext.disabled = total === 0;
+  }
+
+  /** While the list is filtered, highlight the same words in the open message. */
+  function syncFindWithQuery() {
+    if (state.query && (!state.find.term || state.find.auto)) {
+      state.find.term = state.query;
+      state.find.auto = true;
+    } else if (!state.query && state.find.auto) {
+      state.find.term = '';
+      state.find.auto = false;
+    }
+  }
+
+  function resetViewer() {
+    clearMatchMarks();
+    Object.assign(viewer, {
+      card: null,
+      pre: null,
+      rich: false,
+      lines: [],
+      lineEls: [],
+      folds: new Map(),
+      folded: new Set(),
+      hidden: new Uint8Array(0),
+      matches: [],
+      current: -1,
+      capped: false,
+      findInput: null,
+      findCount: null,
+      findPrev: null,
+      findNext: null,
+    });
+  }
+
+  function focusFind() {
+    if (!viewer.findInput) return;
+    viewer.findInput.focus();
+    viewer.findInput.select();
   }
 
   function toggleWrap() {
@@ -854,8 +1311,17 @@
 
   function onKeyDown(event) {
     if (document.querySelector('dialog[open]')) return;
-    if (event.metaKey || event.ctrlKey || event.altKey) return;
     const target = event.target instanceof Element ? event.target : document.body;
+
+    // Ctrl/Cmd+F opens find-in-message. Pressing it again inside the box falls
+    // through to the browser's own find.
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'f'
+        && viewer.findInput && target !== viewer.findInput) {
+      event.preventDefault();
+      focusFind();
+      return;
+    }
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
     const typing = target.closest('input, textarea, [contenteditable="true"]');
 
     if (event.key === 'Escape') {
@@ -889,6 +1355,15 @@
       copyMessage(el.detail.querySelector('.btn[title^="Copy"]'));
     } else if (event.key === 'w' && state.detail) {
       toggleWrap();
+    } else if (event.key === 'f' && viewer.findInput) {
+      event.preventDefault();
+      focusFind();
+    } else if (event.key === 'n' || event.key === 'N') {
+      stepMatch(event.key === 'n' ? 1 : -1);
+    } else if (event.key === 'z') {
+      foldAll();
+    } else if (event.key === 'Z') {
+      unfoldAll();
     }
   }
 
@@ -935,6 +1410,14 @@
       searchTimer = setTimeout(() => {
         state.query = el.search.value.trim();
         loadList().catch((err) => toast(err.message, 'error'));
+        if (state.detail && viewer.findInput) {
+          const before = state.find.term;
+          syncFindWithQuery();
+          if (state.find.term !== before) {
+            viewer.findInput.value = state.find.term;
+            runSearch({ reveal: true });
+          }
+        }
       }, 150);
     });
 
